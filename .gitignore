@@ -1,0 +1,11 @@
+# generated data/model/results
+*.csv
+*.pkl
+*.png
+
+# python cache
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
