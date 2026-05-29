@@ -1,129 +1,129 @@
 # linego-drl-dispatch
 
-Data-driven Gymnasium-style simulator for LINEGO taxi dispatch optimization.
+以 LINEGO 派遣情境為目標的資料驅動 DRL 模擬器（Gymnasium 風格環境）。
 
-## What this repo contains
+## 專案內容
 
-- Complete taxi dispatch simulation environment (`TaxiDispatchEnv`)
-- Driver finite-state-machine (FSM)
-- Request lifecycle simulation (pending/assigned/completed/cancelled)
-- Gini coefficient fairness metric
-- Data adapter for `trip_driver_log/*.parquet`
-- Baseline policies (`nearest`, `fair`, `random`)
-- Batch benchmark script and Streamlit demo UI
+- 完整 Taxi 派遣模擬環境（`TaxiDispatchEnv`）
+- 司機有限狀態機（FSM）
+- 訂單生命週期模擬（pending/assigned/completed/cancelled）
+- 基尼係數公平性指標
+- `trip_driver_log/*.parquet` 資料轉接層
+- 基準策略（`nearest`、`fair`、`random`）
+- 批次 benchmark 腳本與 Streamlit Demo 前端
 
-## Data source integrated
+## 已串接資料來源
 
-This simulator reads your provided dataset:
+本專案讀取以下資料夾：
 
 - `5.Taxi 派遣邏輯優化/trip_driver_log/*.parquet`
 
-Mapped features used in simulation:
+目前已映射欄位：
 
-- Demand/location: `start_lat`, `start_lng`
-- Trip profile: `distance`, `eta`, `surge_multiplier`
-- Driver profile proxy: `did_hash`, `service_year`, `total_accept_7d`, `total_reject_7d`, `total_amount_7d`
+- 需求/空間分佈：`start_lat`, `start_lng`
+- 行程特徵：`distance`, `eta`, `surge_multiplier`
+- 司機特徵代理：`did_hash`, `service_year`, `total_accept_7d`, `total_reject_7d`, `total_amount_7d`
 
-## Project files
+## 檔案說明
 
-- `gymnasium_env_day1_4.py`: core simulator + data adapter + baseline policy
-- `run_simulation_demo.py`: multi-episode benchmark runner
-- `demo_frontend_streamlit.py`: quick demo frontend
-- `simulator_report.md`: project report (Chinese)
+- `gymnasium_env_day1_4.py`：核心模擬器 + 資料轉接層 + baseline policy
+- `run_simulation_demo.py`：多回合策略比較腳本
+- `demo_frontend_streamlit.py`：簡易 Demo 前端
+- `simulator_report.md`：模擬器實作報告
+- `FRONTEND_AND_INTEGRATION_GUIDE.md`：前端操作與跨組協作指南
 
-## Requirements
+## 環境需求
 
-Python 3.9+
+- Python 3.9+
 
-Install packages:
+安裝套件：
 
 ```bash
 pip install numpy pandas duckdb streamlit
 ```
 
-Optional (if you want real `gymnasium` API runtime compatibility):
+選用（若要完整 Gymnasium 執行環境）：
 
 ```bash
 pip install gymnasium
 ```
 
-## Quick start
+## 快速開始
 
-Run baseline benchmark:
+執行策略比較：
 
 ```bash
 python3 run_simulation_demo.py
 ```
 
-Run Streamlit demo UI:
+啟動前端 Demo：
 
 ```bash
 streamlit run demo_frontend_streamlit.py
 ```
 
-In the UI:
+前端操作：
 
-1. choose policy: `nearest` / `fair` / `random`
-2. set simulation steps and seed
-3. enable `Use trip_driver_log`
-4. compare KPI curves and final metrics
+1. 選擇策略：`nearest` / `fair` / `random`
+2. 設定步數與 seed
+3. 勾選是否使用 `trip_driver_log`
+4. 執行後比較 KPI 與曲線
 
-## Environment design
+## 環境設計
 
-### Action space
+### Action Space
 
 `Discrete(n_drivers + 1)`
 
-- `0`: skip assignment
-- `1..n_drivers`: assign first pending request to specified driver id
+- `0`：本 step 不派單
+- `1..n_drivers`：將最前面的 pending 訂單指派給指定司機
 
-### Observation space
+### Observation Space
 
-10-dim normalized vector:
+目前為 10 維正規化向量：
 
-1. idle ratio
-2. to-pickup ratio
-3. on-trip ratio
-4. pending queue ratio
-5. avg wait ratio
-6. completed ratio
-7. cancelled ratio
-8. driver income gini
-9. avg fatigue
-10. avg accept rate (7d)
+1. idle 比例
+2. to-pickup 比例
+3. on-trip 比例
+4. pending 佇列比例
+5. 平均等待時間比例
+6. 完成訂單比例
+7. 取消訂單比例
+8. 司機收入基尼係數
+9. 平均疲勞值
+10. 平均接單率（7d）
 
-### Reward (current baseline)
+### Reward（目前 baseline）
 
-Reward combines:
+由以下項目組成：
 
-- completed bonus
-- pending queue penalty
-- cancellation penalty
-- fairness penalty (income gini)
-- assignment success bonus
-- demand pressure penalty
-- transition/rest penalty
+- 完成獎勵
+- 佇列等待懲罰
+- 取消懲罰
+- 公平性懲罰（基尼係數）
+- 派單成功獎勵
+- 需求壓力懲罰
+- 狀態轉移/休息懲罰
 
-## Demo recommendation
+## Demo 建議
 
-For presentation, use fixed seed and run three policies under identical conditions.
-Compare:
+展示時建議固定同一個 seed，對照三種策略在相同條件下的結果：
 
-- completed orders
-- cancellation count
-- avg wait time
+- completed
+- cancelled
+- avg wait
 - income gini
 - utilization
-- total revenue
+- revenue
 
-This is enough to demonstrate:
+可清楚呈現：
 
-- simulator validity
-- dispatch tradeoff (efficiency vs fairness)
-- DRL-ready environment
+- 模擬器是否有效
+- 效率與公平性權衡
+- 後續 DRL 接入價值
 
-## Notes
+## 備註
 
-- The environment includes a fallback if `gymnasium` is not installed.
-- Data loading uses `duckdb`, so no `pyarrow` requirement.
-- Current fare and ETA formulas are simulation-friendly approximations and can be recalibrated with real business rules.
+- 若未安裝 `gymnasium`，專案仍可用 fallback 模式執行。
+- Parquet 讀取使用 `duckdb`，不強制依賴 `pyarrow`。
+- 車資與 ETA 公式目前為模擬近似，可依實際商業規則再校準。
