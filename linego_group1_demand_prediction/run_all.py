@@ -1,15 +1,13 @@
 """
 run_all.py
 
-一次跑完整組別一 pipeline：
+一次跑完整真實資料 pipeline：
+1. 建立 grid demand dataset
+2. 訓練 LightGBM
+3. 畫圖
 
-1. 生成 synthetic LINEGO trip-level data
-2. 建立 grid-time demand dataset
-3. 訓練 LightGBM demand model
-4. 畫圖
-
-執行方式：
-python run_all.py
+注意：
+現在已經有真實 parquet，所以不要再跑 01_generate_synthetic_linego_data.py
 """
 
 import subprocess
@@ -17,7 +15,6 @@ import sys
 
 
 scripts = [
-    "01_generate_synthetic_linego_data.py",
     "02_build_grid_demand_dataset.py",
     "03_train_demand_model.py",
     "05_plot_results.py",
