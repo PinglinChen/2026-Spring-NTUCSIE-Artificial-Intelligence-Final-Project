@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Dict, List
 
 import numpy as np
@@ -13,7 +14,8 @@ def summarize(results: List[Dict[str, float]]) -> Dict[str, float]:
 
 
 def main() -> None:
-    data_glob = "/Users/lintsaiying/Desktop/AI/FP/5.Taxi 派遣邏輯優化/trip_driver_log/*.parquet"
+    project_root = Path(__file__).resolve().parent
+    data_glob = str(project_root / "5.Taxi 派遣邏輯優化" / "trip_driver_log" / "*.parquet")
     adapter = TripDriverLogAdapter(parquet_glob_path=data_glob, sample_rows=120000)
 
     policies = ["nearest", "fair", "random"]

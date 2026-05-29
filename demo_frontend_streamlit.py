@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Dict, List
 
 try:
@@ -10,7 +11,8 @@ except ImportError:
 from gymnasium_env_day1_4 import TaxiDispatchEnv, TripDriverLogAdapter, select_action
 
 
-DATA_GLOB = "/Users/lintsaiying/Desktop/AI/FP/5.Taxi 派遣邏輯優化/trip_driver_log/*.parquet"
+PROJECT_ROOT = Path(__file__).resolve().parent
+DATA_GLOB = str(PROJECT_ROOT / "5.Taxi 派遣邏輯優化" / "trip_driver_log" / "*.parquet")
 
 
 def run_once(policy: str, n_steps: int, seed: int, use_real_data: bool) -> List[Dict[str, float]]:
