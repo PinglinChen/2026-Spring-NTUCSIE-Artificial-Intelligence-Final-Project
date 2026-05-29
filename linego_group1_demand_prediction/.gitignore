@@ -1,0 +1,11 @@
+# generated artifacts
+*.pkl
+*result*.csv
+grid_demand_dataset_real.csv
+prediction_result_real.csv
+prediction_result.csv
+feature_importance.csv
+feature_importance_plot.png
+prediction_sample_plot.png
+synthetic_linego_trips.csv
+grid_demand_dataset.csv
