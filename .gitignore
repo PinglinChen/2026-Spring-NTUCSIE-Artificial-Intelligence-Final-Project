@@ -1,0 +1,10 @@
+__pycache__/
+.pycache/
+*.pyc
+.DS_Store
+
+# local large datasets
+5.Taxi 派遣邏輯優化/
+
+# optional local env
+.venv/
