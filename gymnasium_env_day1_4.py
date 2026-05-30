@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import glob
+import os
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import duckdb
 import numpy as np
 import pandas as pd
+
+# 台北營運區邊界（供戰情室地圖與網格熱力圖使用）
+TAIPEI_LAT_RANGE = (24.90, 25.20)
+TAIPEI_LNG_RANGE = (121.40, 121.70)
 
 try:
     import gymnasium as gym
@@ -100,6 +107,22 @@ class DriverStateMachine:
         if to_status not in self._allowed_transitions.get(driver.status, set()):
             raise ValueError("Invalid driver transition: %s -> %s" % (driver.status, to_status))
         driver.status = to_status
+
+
+def default_trip_driver_log_glob() -> str:
+    """Default parquet glob under repo-local `5.Taxi 派遣邏輯優化/trip_driver_log/`."""
+    root = Path(__file__).resolve().parent
+    return str(root / "5.Taxi 派遣邏輯優化" / "trip_driver_log" / "*.parquet")
+
+
+def resolve_trip_driver_log_glob() -> str:
+    """Resolve glob from TRIP_DRIVER_LOG_GLOB env or project default."""
+    return os.environ.get("TRIP_DRIVER_LOG_GLOB", default_trip_driver_log_glob())
+
+
+def trip_driver_log_available(glob_path: Optional[str] = None) -> bool:
+    path = glob_path or resolve_trip_driver_log_glob()
+    return bool(glob.glob(path))
 
 
 class TripDriverLogAdapter:
@@ -229,11 +252,13 @@ class TaxiDispatchEnv(gym.Env):
         speed: float = 0.8,
         seed: Optional[int] = None,
         data_adapter: Optional[TripDriverLogAdapter] = None,
+        grid_bins: int = 16,
     ):
         super().__init__()
         self.n_drivers = n_drivers
         self.max_steps = max_steps
         self.map_size = map_size
+        self.grid_bins = max(4, int(grid_bins))
         self.demand_lambda = demand_lambda
         self.max_pending = max_pending
         self.max_wait_steps = max_wait_steps
@@ -253,6 +278,7 @@ class TaxiDispatchEnv(gym.Env):
         self.total_cancelled = 0
         self.total_revenue = 0.0
         self.sum_wait_steps_completed = 0
+        self.demand_hat_grid = np.zeros((self.grid_bins, self.grid_bins), dtype=np.float32)
 
         self.action_space = spaces.Discrete(self.n_drivers + 1)
         self.observation_space = spaces.Box(low=0.0, high=1.0, shape=(10,), dtype=np.float32)
@@ -275,6 +301,7 @@ class TaxiDispatchEnv(gym.Env):
         self.total_cancelled = 0
         self.total_revenue = 0.0
         self.sum_wait_steps_completed = 0
+        self.demand_hat_grid = np.zeros((self.grid_bins, self.grid_bins), dtype=np.float32)
 
         self.drivers = self._init_drivers()
 
@@ -344,6 +371,9 @@ class TaxiDispatchEnv(gym.Env):
 
     def _build_info(self) -> Dict[str, Any]:
         incomes = [d.income for d in self.drivers]
+        status_counts = {s.value: 0 for s in RequestStatus}
+        for req in self.requests.values():
+            status_counts[req.status.value] += 1
         return {
             "step": self.current_step,
             "completed": self.total_completed,
@@ -353,6 +383,76 @@ class TaxiDispatchEnv(gym.Env):
             "total_revenue": self.total_revenue,
             "income_gini": gini_coefficient(incomes),
             "driver_utilization": self._utilization_ratio(),
+            "request_status": status_counts,
+        }
+
+    def _bin_index(self, x: float, y: float) -> Tuple[int, int]:
+        gx = int(np.clip(x / max(self.map_size, 1e-6) * self.grid_bins, 0, self.grid_bins - 1))
+        gy = int(np.clip(y / max(self.map_size, 1e-6) * self.grid_bins, 0, self.grid_bins - 1))
+        return gx, gy
+
+    def _xy_to_geo(self, x: float, y: float) -> Tuple[float, float]:
+        lat_min, lat_max = TAIPEI_LAT_RANGE
+        lng_min, lng_max = TAIPEI_LNG_RANGE
+        lat = lat_min + (x / max(self.map_size, 1e-6)) * (lat_max - lat_min)
+        lng = lng_min + (y / max(self.map_size, 1e-6)) * (lng_max - lng_min)
+        return float(lat), float(lng)
+
+    def _update_demand_hat(self, new_origins: List[Tuple[float, float]]) -> None:
+        self.demand_hat_grid *= 0.92
+        for ox, oy in new_origins:
+            i, j = self._bin_index(ox, oy)
+            self.demand_hat_grid[i, j] += 1.0
+
+    def build_warroom_snapshot(self) -> Dict[str, Any]:
+        idle_grid = np.zeros((self.grid_bins, self.grid_bins), dtype=np.float32)
+        pending_grid = np.zeros((self.grid_bins, self.grid_bins), dtype=np.float32)
+
+        for d in self.drivers:
+            if d.status == DriverStatus.IDLE:
+                i, j = self._bin_index(d.x, d.y)
+                idle_grid[i, j] += 1.0
+
+        for req_id in self.pending_queue:
+            req = self.requests[req_id]
+            i, j = self._bin_index(req.origin_x, req.origin_y)
+            pending_grid[i, j] += 1.0
+
+        gap_grid = pending_grid - idle_grid
+        drivers_payload = []
+        for d in self.drivers:
+            lat, lng = self._xy_to_geo(d.x, d.y)
+            drivers_payload.append({
+                "id": d.driver_id,
+                "x": d.x,
+                "y": d.y,
+                "lat": lat,
+                "lng": lng,
+                "status": d.status.value,
+                "income": float(d.income),
+            })
+
+        incomes = [d.income for d in self.drivers]
+        status_counts = {s.value: 0 for s in RequestStatus}
+        for req in self.requests.values():
+            status_counts[req.status.value] += 1
+
+        return {
+            "step": self.current_step,
+            "grid_bins": self.grid_bins,
+            "idle_grid": idle_grid.tolist(),
+            "pending_grid": pending_grid.tolist(),
+            "demand_hat_grid": self.demand_hat_grid.copy().tolist(),
+            "gap_grid": gap_grid.tolist(),
+            "drivers": drivers_payload,
+            "incomes": incomes,
+            "income_gini": gini_coefficient(incomes),
+            "request_status": status_counts,
+            "completed": self.total_completed,
+            "cancelled": self.total_cancelled,
+            "pending": len(self.pending_queue),
+            "utilization": self._utilization_ratio(),
+            "total_revenue": float(self.total_revenue),
         }
 
     def _utilization_ratio(self) -> float:
@@ -400,6 +500,7 @@ class TaxiDispatchEnv(gym.Env):
 
     def _generate_requests(self) -> int:
         n_new = int(self._rng.poisson(self.demand_lambda))
+        new_origins: List[Tuple[float, float]] = []
         for _ in range(n_new):
             if len(self.pending_queue) >= self.max_pending:
                 break
@@ -433,7 +534,10 @@ class TaxiDispatchEnv(gym.Env):
             )
             self.requests[req.request_id] = req
             self.pending_queue.append(req.request_id)
+            new_origins.append((ox, oy))
             self.next_request_id += 1
+        if new_origins:
+            self._update_demand_hat(new_origins)
         return n_new
 
     def _geo_to_xy(self, lat: float, lng: float) -> Tuple[float, float]:

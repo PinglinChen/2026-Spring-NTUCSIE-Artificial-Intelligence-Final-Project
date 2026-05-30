@@ -39,7 +39,7 @@
 安裝套件：
 
 ```bash
-pip install numpy pandas duckdb streamlit
+pip install numpy pandas duckdb streamlit plotly
 ```
 
 選用（若要完整 Gymnasium 執行環境）：
@@ -62,12 +62,14 @@ python3 run_simulation_demo.py
 streamlit run demo_frontend_streamlit.py
 ```
 
-前端操作：
+戰情室操作：
 
 1. 選擇策略：`nearest` / `fair` / `random`
-2. 設定步數與 seed
-3. 勾選是否使用 `trip_driver_log`
-4. 執行後比較 KPI 與曲線
+2. 設定模擬步數、seed 與網格解析度
+3. 有 parquet 時勾選 `使用 trip_driver_log`
+4. 左側 **時間重播** 拉桿，或按 **▶ 一鍵播放動畫** 重播熱力圖與司機地圖
+5. 可選 **策略 A/B 對比**（同 seed 比較 nearest vs fair）
+6. 分頁：熱力圖（空車 / 待派 / D̂ / 缺口）、司機 FSM 地圖、Lorenz + 基尼、Sankey、時序 KPI
 
 ## 環境設計
 

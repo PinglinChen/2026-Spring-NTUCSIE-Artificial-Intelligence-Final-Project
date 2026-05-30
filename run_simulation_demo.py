@@ -1,11 +1,16 @@
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Dict, List
 
 import numpy as np
 
-from gymnasium_env_day1_4 import TaxiDispatchEnv, TripDriverLogAdapter, run_episode
+from gymnasium_env_day1_4 import (
+    TaxiDispatchEnv,
+    TripDriverLogAdapter,
+    resolve_trip_driver_log_glob,
+    run_episode,
+    trip_driver_log_available,
+)
 
 
 def summarize(results: List[Dict[str, float]]) -> Dict[str, float]:
@@ -14,9 +19,18 @@ def summarize(results: List[Dict[str, float]]) -> Dict[str, float]:
 
 
 def main() -> None:
-    project_root = Path(__file__).resolve().parent
-    data_glob = str(project_root / "5.Taxi 派遣邏輯優化" / "trip_driver_log" / "*.parquet")
-    adapter = TripDriverLogAdapter(parquet_glob_path=data_glob, sample_rows=120000)
+    data_glob = resolve_trip_driver_log_glob()
+    if trip_driver_log_available(data_glob):
+        adapter = TripDriverLogAdapter(parquet_glob_path=data_glob, sample_rows=120000)
+        print("Using trip_driver_log:", data_glob)
+    else:
+        adapter = None
+        print(
+            "trip_driver_log not found at:",
+            data_glob,
+            "\nRunning with synthetic demand (set TRIP_DRIVER_LOG_GLOB or place parquet under",
+            "5.Taxi 派遣邏輯優化/trip_driver_log/ to use real data).",
+        )
 
     policies = ["nearest", "fair", "random"]
     episodes = 6
