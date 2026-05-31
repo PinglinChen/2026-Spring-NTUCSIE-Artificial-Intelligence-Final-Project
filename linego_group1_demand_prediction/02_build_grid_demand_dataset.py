@@ -5,10 +5,11 @@
 將真實 LINEGO parquet trip-level 訂單資料
 轉成 grid-time-level 的需求預測資料。
 
-設定：
-- 只保留訂單數前 50 個熱門 grid
-- 使用 30 分鐘作為 time slot
-- 預測下一個 30 分鐘需求
+特色：
+- 適合大量 parquet 資料，不一次把所有 raw data 合併到記憶體
+- 第一輪只讀 start_grid_id，找出 Top 50 熱門 grid
+- 第二輪逐檔讀取、清理、篩選、聚合
+- 最後只合併聚合後的小表
 
 輸入：
 data/ 資料夾底下所有 .parquet 檔案
@@ -34,6 +35,26 @@ GRID_MAPPING_PATH = "grid_code_mapping.csv"
 
 TOP_N_GRIDS = 50
 TIME_FREQ = "30min"
+
+
+# 只讀需要的欄位，減少記憶體壓力
+NEEDED_COLS = [
+    "trip_id",
+    "start_grid_id",
+    "datetime",
+    "estimate_amount",
+    "did_hash",
+    "surge_multiplier",
+    "pre_tips",
+    "distance",
+    "eta",
+    "total_amount_7d",
+    "avg_amount_7d",
+    "total_notify_7d",
+    "total_reject_7d",
+    "total_accept_7d",
+    "accept_notify_7",
+]
 
 
 # =====================
@@ -74,8 +95,20 @@ def parse_estimate_amount(value):
     return float(np.mean(nums))
 
 
+def read_parquet_needed_cols(file_path):
+    """
+    只讀取需要的欄位。
+    如果某些檔案缺欄位，就只讀存在的欄位。
+    """
+    # 先讀 schema 欄位
+    available_cols = pd.read_parquet(file_path, engine="pyarrow").columns.tolist()
+    use_cols = [col for col in NEEDED_COLS if col in available_cols]
+
+    return pd.read_parquet(file_path, columns=use_cols)
+
+
 # =====================
-# 2. 讀取 data/ 內所有 parquet
+# 2. 找出所有 parquet
 # =====================
 
 parquet_files = sorted(DATA_DIR.glob("*.parquet"))
@@ -83,178 +116,211 @@ parquet_files = sorted(DATA_DIR.glob("*.parquet"))
 if len(parquet_files) == 0:
     raise FileNotFoundError(f"{DATA_DIR} 裡面找不到任何 parquet 檔案")
 
-df_list = []
+print("=" * 80)
+print(f"找到 {len(parquet_files)} 個 parquet 檔案")
+print("=" * 80)
+
+
+# =====================
+# 3. 第一輪：找 Top N 熱門 grid
+# =====================
+
+print("第一輪：統計 start_grid_id，找 Top grids")
+
+grid_count_list = []
 
 for file in parquet_files:
-    print(f"Reading {file}")
-    temp_df = pd.read_parquet(file)
-    temp_df["source_file"] = file.name
-    df_list.append(temp_df)
+    print(f"Counting grids in {file.name}")
 
-df = pd.concat(df_list, ignore_index=True)
+    temp = pd.read_parquet(file, columns=["start_grid_id"])
+    vc = temp["start_grid_id"].value_counts()
+    grid_count_list.append(vc)
+
+    del temp
+
+grid_counts = (
+    pd.concat(grid_count_list, axis=1)
+    .fillna(0)
+    .sum(axis=1)
+    .sort_values(ascending=False)
+)
+
+top_grids = grid_counts.head(TOP_N_GRIDS).index.tolist()
 
 print("=" * 80)
-print("讀取 parquet 完成")
-print("資料形狀:", df.shape)
-print("欄位:", df.columns.tolist())
+print(f"Top {TOP_N_GRIDS} grids:")
+print(top_grids)
+print("Top grids 覆蓋筆數:", int(grid_counts.head(TOP_N_GRIDS).sum()))
+print("全部筆數:", int(grid_counts.sum()))
+print("覆蓋比例:", round(grid_counts.head(TOP_N_GRIDS).sum() / grid_counts.sum(), 4))
 print("=" * 80)
 
 
 # =====================
-# 3. 欄位名稱整理
+# 4. 第二輪：逐檔讀取、篩選、聚合
 # =====================
 
-# 真實資料是 did_hash，不是 driver_id
-if "did_hash" in df.columns and "driver_id" not in df.columns:
-    df = df.rename(columns={"did_hash": "driver_id"})
+print("第二輪：逐檔讀取、篩選 Top grids、聚合成 grid-time level")
 
+agg_list = []
 
-# =====================
-# 4. 必要欄位檢查
-# =====================
+for file in parquet_files:
+    print(f"Processing {file.name}")
 
-required_cols = [
-    "trip_id",
-    "start_grid_id",
-    "datetime",
-    "estimate_amount",
-    "surge_multiplier",
-    "pre_tips",
-    "distance",
-    "eta",
-    "driver_id",
-    "total_amount_7d",
-    "accept_notify_7",
-]
+    df = read_parquet_needed_cols(file)
 
-missing_cols = [col for col in required_cols if col not in df.columns]
+    # did_hash 改成 driver_id
+    if "did_hash" in df.columns and "driver_id" not in df.columns:
+        df = df.rename(columns={"did_hash": "driver_id"})
 
-if missing_cols:
-    raise ValueError(f"缺少必要欄位：{missing_cols}")
-
-
-# =====================
-# 5. 型態清理
-# =====================
-
-df["datetime"] = pd.to_datetime(df["datetime"], errors="coerce")
-
-df["estimate_amount_numeric"] = df["estimate_amount"].apply(parse_estimate_amount)
-
-numeric_cols = [
-    "surge_multiplier",
-    "pre_tips",
-    "distance",
-    "eta",
-    "total_amount_7d",
-    "avg_amount_7d",
-    "total_notify_7d",
-    "total_reject_7d",
-    "total_accept_7d",
-    "accept_notify_7",
-]
-
-for col in numeric_cols:
-    if col in df.columns:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-
-
-# =====================
-# 6. 移除關鍵欄位缺失
-# =====================
-
-before_rows = len(df)
-
-df = df.dropna(
-    subset=[
+    # 必要欄位檢查
+    required_cols = [
         "trip_id",
         "start_grid_id",
         "datetime",
+        "estimate_amount",
+        "surge_multiplier",
+        "pre_tips",
+        "distance",
+        "eta",
+        "driver_id",
+        "total_amount_7d",
+        "accept_notify_7",
     ]
-).copy()
 
-after_rows = len(df)
+    missing_cols = [col for col in required_cols if col not in df.columns]
+    if missing_cols:
+        raise ValueError(f"{file.name} 缺少必要欄位：{missing_cols}")
 
-print(f"移除 datetime/start_grid_id/trip_id 缺失資料：{before_rows - after_rows} 筆")
+    # 只保留 Top N grids
+    df = df[df["start_grid_id"].isin(top_grids)].copy()
+
+    if len(df) == 0:
+        print(f"{file.name} 沒有 Top grids 資料，跳過")
+        continue
+
+    # 型態清理
+    df["datetime"] = pd.to_datetime(df["datetime"], errors="coerce")
+    df["estimate_amount_numeric"] = df["estimate_amount"].apply(parse_estimate_amount)
+
+    numeric_cols = [
+        "surge_multiplier",
+        "pre_tips",
+        "distance",
+        "eta",
+        "total_amount_7d",
+        "avg_amount_7d",
+        "total_notify_7d",
+        "total_reject_7d",
+        "total_accept_7d",
+        "accept_notify_7",
+    ]
+
+    for col in numeric_cols:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    # 移除關鍵欄位缺失
+    before_rows = len(df)
+
+    df = df.dropna(
+        subset=[
+            "trip_id",
+            "start_grid_id",
+            "datetime",
+        ]
+    ).copy()
+
+    removed_rows = before_rows - len(df)
+
+    if removed_rows > 0:
+        print(f"{file.name} 移除缺失資料：{removed_rows} 筆")
+
+    # 補值
+    df["estimate_amount_numeric"] = df["estimate_amount_numeric"].fillna(0)
+
+    fill_zero_cols = [
+        "surge_multiplier",
+        "pre_tips",
+        "distance",
+        "eta",
+        "total_amount_7d",
+        "avg_amount_7d",
+        "total_notify_7d",
+        "total_reject_7d",
+        "total_accept_7d",
+        "accept_notify_7",
+    ]
+
+    for col in fill_zero_cols:
+        if col in df.columns:
+            df[col] = df[col].fillna(0)
+
+    # 建立 30 分鐘 time slot
+    df["time_slot"] = df["datetime"].dt.floor(TIME_FREQ)
+
+    # 聚合
+    temp_agg = (
+        df.groupby(["start_grid_id", "time_slot"])
+        .agg(
+            demand=("trip_id", "count"),
+            avg_estimate_amount=("estimate_amount_numeric", "mean"),
+            avg_surge_multiplier=("surge_multiplier", "mean"),
+            avg_pre_tips=("pre_tips", "mean"),
+            avg_distance=("distance", "mean"),
+            avg_eta=("eta", "mean"),
+            avg_total_amount_7d=("total_amount_7d", "mean"),
+            avg_accept_notify_7=("accept_notify_7", "mean"),
+            unique_driver_count=("driver_id", "nunique"),
+        )
+        .reset_index()
+    )
+
+    agg_list.append(temp_agg)
+
+    print(f"{file.name} 聚合後 rows:", temp_agg.shape[0])
+
+    del df
+    del temp_agg
 
 
 # =====================
-# 7. 只保留 Top N 熱門 grid
+# 5. 合併所有聚合結果
 # =====================
 
-top_grids = (
-    df["start_grid_id"]
-    .value_counts()
-    .head(TOP_N_GRIDS)
-    .index
-)
+if len(agg_list) == 0:
+    raise ValueError("沒有任何聚合後資料，請檢查 Top grids 或原始資料")
 
-df = df[df["start_grid_id"].isin(top_grids)].copy()
+grid_df = pd.concat(agg_list, ignore_index=True)
 
-print(f"只保留訂單數前 {TOP_N_GRIDS} 個 grid")
-print("保留後資料形狀:", df.shape)
-print("保留後 grid 數:", df["start_grid_id"].nunique())
-
-
-# =====================
-# 8. 補值
-# =====================
-
-df["estimate_amount_numeric"] = df["estimate_amount_numeric"].fillna(0)
-
-fill_zero_cols = [
-    "surge_multiplier",
-    "pre_tips",
-    "distance",
-    "eta",
-    "total_amount_7d",
-    "avg_amount_7d",
-    "total_notify_7d",
-    "total_reject_7d",
-    "total_accept_7d",
-    "accept_notify_7",
-]
-
-for col in fill_zero_cols:
-    if col in df.columns:
-        df[col] = df[col].fillna(0)
-
-
-# =====================
-# 9. 建立 30 分鐘 time slot
-# =====================
-
-df["time_slot"] = df["datetime"].dt.floor(TIME_FREQ)
-
-
-# =====================
-# 10. 聚合成 grid-time level
-# =====================
-
+# 因為不同 parquet 可能有相同 grid-time，所以要再 groupby 一次
 grid_df = (
-    df.groupby(["start_grid_id", "time_slot"])
+    grid_df.groupby(["start_grid_id", "time_slot"])
     .agg(
-        demand=("trip_id", "count"),
-        avg_estimate_amount=("estimate_amount_numeric", "mean"),
-        avg_surge_multiplier=("surge_multiplier", "mean"),
-        avg_pre_tips=("pre_tips", "mean"),
-        avg_distance=("distance", "mean"),
-        avg_eta=("eta", "mean"),
-        avg_total_amount_7d=("total_amount_7d", "mean"),
-        avg_accept_notify_7=("accept_notify_7", "mean"),
-        unique_driver_count=("driver_id", "nunique"),
+        demand=("demand", "sum"),
+        avg_estimate_amount=("avg_estimate_amount", "mean"),
+        avg_surge_multiplier=("avg_surge_multiplier", "mean"),
+        avg_pre_tips=("avg_pre_tips", "mean"),
+        avg_distance=("avg_distance", "mean"),
+        avg_eta=("avg_eta", "mean"),
+        avg_total_amount_7d=("avg_total_amount_7d", "mean"),
+        avg_accept_notify_7=("avg_accept_notify_7", "mean"),
+        unique_driver_count=("unique_driver_count", "sum"),
     )
     .reset_index()
 )
 
+print("=" * 80)
+print("所有 parquet 聚合完成")
 print("聚合後 grid-time rows:", grid_df.shape)
+print("=" * 80)
 
 
 # =====================
-# 11. 補齊所有 grid x time_slot
+# 6. 補齊所有 grid x time_slot
 # =====================
 
-all_grids = grid_df["start_grid_id"].unique()
+all_grids = sorted(grid_df["start_grid_id"].unique())
 
 all_times = pd.date_range(
     grid_df["time_slot"].min(),
@@ -291,7 +357,7 @@ for col in fill_cols:
 
 
 # =====================
-# 12. 時間週期特徵 Cyclic Time Encoding
+# 7. 時間週期特徵 Cyclic Time Encoding
 # =====================
 
 grid_df["hour"] = grid_df["time_slot"].dt.hour
@@ -308,7 +374,7 @@ grid_df["is_weekend"] = grid_df["day_of_week"].isin([5, 6]).astype(int)
 
 
 # =====================
-# 13. Lag features
+# 8. Lag features
 # =====================
 
 grid_df = grid_df.sort_values(["start_grid_id", "time_slot"])
@@ -325,9 +391,6 @@ grid_df["lag_4"] = grid_df.groupby("start_grid_id")["demand"].shift(4)
 grid_df["lag_8"] = grid_df.groupby("start_grid_id")["demand"].shift(8)
 grid_df["lag_48"] = grid_df.groupby("start_grid_id")["demand"].shift(48)
 
-# rolling mean
-# rolling_mean_4 = 過去 2 小時平均
-# rolling_mean_8 = 過去 4 小時平均
 grid_df["rolling_mean_4"] = (
     grid_df.groupby("start_grid_id")["demand"]
     .transform(lambda x: x.shift(1).rolling(window=4, min_periods=1).mean())
@@ -343,21 +406,21 @@ grid_df["target"] = grid_df.groupby("start_grid_id")["demand"].shift(-1)
 
 
 # =====================
-# 14. 移除 lag / target 造成的缺值
+# 9. 移除 lag / target 造成的缺值
 # =====================
 
 grid_df = grid_df.dropna().reset_index(drop=True)
 
 
 # =====================
-# 15. grid 編碼
+# 10. grid 編碼
 # =====================
 
 grid_df["grid_code"] = grid_df["start_grid_id"].astype("category").cat.codes
 
 
 # =====================
-# 16. 輸出
+# 11. 輸出
 # =====================
 
 grid_df.to_csv(OUTPUT_PATH, index=False, encoding="utf-8-sig")
