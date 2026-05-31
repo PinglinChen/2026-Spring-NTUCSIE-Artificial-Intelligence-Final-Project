@@ -1,0 +1,3 @@
+﻿model,objective,MAE,RMSE
+Naive lag_1 baseline,naive,298.6571826086957,912.5087072080106
+LightGBM Poisson,poisson,216.5259996435847,663.4440076600191

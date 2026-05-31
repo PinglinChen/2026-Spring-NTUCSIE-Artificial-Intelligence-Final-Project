@@ -2,18 +2,23 @@
 03_train_demand_model.py
 
 目的：
-用 LightGBM 訓練下一個 30 分鐘 grid demand 預測模型。
+用 LightGBM regression objective 訓練下一個 30 分鐘 grid demand 預測模型。
 
 輸入：
 grid_demand_dataset.csv
 
-輸出：
-linego_demand_lgbm.pkl
+輸出資料夾：
+outputs/regression/
+
+統一輸出檔名：
+model.pkl
 feature_cols.pkl
 prediction_result.csv
 feature_importance.csv
 model_metrics.csv
 """
+
+from pathlib import Path
 
 import joblib
 import numpy as np
@@ -23,7 +28,16 @@ from lightgbm import LGBMRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 
 
+# =====================
+# 0. 基本設定
+# =====================
+
+MODEL_TYPE = "regression"
+
 INPUT_PATH = "grid_demand_dataset.csv"
+
+OUTPUT_DIR = Path(f"outputs/{MODEL_TYPE}")
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 
 # =====================
@@ -36,7 +50,7 @@ df["time_slot"] = pd.to_datetime(df["time_slot"])
 df = df.sort_values("time_slot").reset_index(drop=True)
 
 print("=" * 80)
-print("讀取 grid demand dataset 完成")
+print(f"讀取 grid demand dataset 完成 - {MODEL_TYPE}")
 print("Shape:", df.shape)
 print("Time range:", df["time_slot"].min(), "~", df["time_slot"].max())
 print("Number of grids:", df["start_grid_id"].nunique())
@@ -104,7 +118,6 @@ y_test = test_df[target_col]
 # 4. Naive baseline
 # =====================
 
-# 最簡單 baseline：預測下一期需求 = 前一期需求
 naive_pred = test_df["lag_1"].values
 
 naive_mae = mean_absolute_error(y_test, naive_pred)
@@ -117,7 +130,7 @@ print("RMSE:", round(naive_rmse, 4))
 
 
 # =====================
-# 5. 訓練 LightGBM
+# 5. 訓練 LightGBM Regression
 # =====================
 
 model = LGBMRegressor(
@@ -139,7 +152,7 @@ model.fit(
 
 
 # =====================
-# 6. 評估 LightGBM
+# 6. 評估 LightGBM Regression
 # =====================
 
 pred = model.predict(X_test)
@@ -149,7 +162,7 @@ mae = mean_absolute_error(y_test, pred)
 rmse = np.sqrt(mean_squared_error(y_test, pred))
 
 print("=" * 80)
-print("LightGBM")
+print("LightGBM Regression")
 print("MAE:", round(mae, 4))
 print("RMSE:", round(rmse, 4))
 print("=" * 80)
@@ -171,21 +184,26 @@ result_df = test_df[
 
 result_df["naive_prediction"] = naive_pred
 result_df["predicted_demand_t_plus_1"] = pred
+result_df["model_type"] = MODEL_TYPE
 
-result_df.to_csv("prediction_result.csv", index=False, encoding="utf-8-sig")
+prediction_path = OUTPUT_DIR / "prediction_result.csv"
+result_df.to_csv(prediction_path, index=False, encoding="utf-8-sig")
 
-print("Saved prediction_result.csv")
+print(f"Saved {prediction_path}")
 
 
 # =====================
 # 8. 儲存模型與特徵欄位
 # =====================
 
-joblib.dump(model, "linego_demand_lgbm.pkl")
-joblib.dump(feature_cols, "feature_cols.pkl")
+model_path = OUTPUT_DIR / "model.pkl"
+feature_cols_path = OUTPUT_DIR / "feature_cols.pkl"
 
-print("Saved linego_demand_lgbm.pkl")
-print("Saved feature_cols.pkl")
+joblib.dump(model, model_path)
+joblib.dump(feature_cols, feature_cols_path)
+
+print(f"Saved {model_path}")
+print(f"Saved {feature_cols_path}")
 
 
 # =====================
@@ -199,9 +217,10 @@ importance_df = pd.DataFrame(
     }
 ).sort_values("importance", ascending=False)
 
-importance_df.to_csv("feature_importance.csv", index=False, encoding="utf-8-sig")
+importance_path = OUTPUT_DIR / "feature_importance.csv"
+importance_df.to_csv(importance_path, index=False, encoding="utf-8-sig")
 
-print("Saved feature_importance.csv")
+print(f"Saved {importance_path}")
 print(importance_df)
 
 
@@ -213,18 +232,21 @@ metrics_df = pd.DataFrame(
     [
         {
             "model": "Naive lag_1 baseline",
+            "objective": "naive",
             "MAE": naive_mae,
             "RMSE": naive_rmse,
         },
         {
-            "model": "LightGBM",
+            "model": "LightGBM Regression",
+            "objective": MODEL_TYPE,
             "MAE": mae,
             "RMSE": rmse,
         },
     ]
 )
 
-metrics_df.to_csv("model_metrics.csv", index=False, encoding="utf-8-sig")
+metrics_path = OUTPUT_DIR / "model_metrics.csv"
+metrics_df.to_csv(metrics_path, index=False, encoding="utf-8-sig")
 
-print("Saved model_metrics.csv")
+print(f"Saved {metrics_path}")
 print(metrics_df)
