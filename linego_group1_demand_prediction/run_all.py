@@ -3,7 +3,7 @@ run_all.py
 
 一次跑完整真實資料 pipeline。
 
-支援三種模式：
+支援四種模式：
 
 1. regression
    建立 grid demand dataset
@@ -15,16 +15,22 @@ run_all.py
    訓練 LightGBM poisson
    畫 poisson 圖
 
-3. both
+3. tweedie
    建立 grid demand dataset
-   訓練 regression + poisson
-   分別畫 regression + poisson 圖
+   訓練 LightGBM tweedie
+   畫 tweedie 圖
+
+4. all
+   建立 grid demand dataset
+   訓練 regression + poisson + tweedie
+   分別畫 regression + poisson + tweedie 圖
 
 使用方式：
 
 python run_all.py regression
 python run_all.py poisson
-python run_all.py both
+python run_all.py tweedie
+python run_all.py all
 
 如果不輸入參數，預設跑 regression。
 
@@ -32,7 +38,8 @@ python run_all.py both
 
 python run_all.py regression --skip-build
 python run_all.py poisson --skip-build
-python run_all.py both --skip-build
+python run_all.py tweedie --skip-build
+python run_all.py all --skip-build
 """
 
 import argparse
@@ -77,8 +84,8 @@ def main():
         "model",
         nargs="?",
         default="regression",
-        choices=["regression", "poisson", "both"],
-        help="選擇要跑的模型：regression, poisson, or both。預設是 regression。",
+        choices=["regression", "poisson", "tweedie", "both", "all"],
+        help="選擇要跑的模型：regression, poisson, tweedie, both, or all。預設是 regression。",
     )
 
     parser.add_argument(
@@ -112,12 +119,26 @@ def main():
         run_script("03_train_demand_model_poisson.py")
         run_plot("poisson")
 
+    elif model_type == "tweedie":
+        run_script("03_train_demand_model_tweedie.py")
+        run_plot("tweedie")
+
     elif model_type == "both":
         run_script("03_train_demand_model.py")
         run_plot("regression")
 
         run_script("03_train_demand_model_poisson.py")
         run_plot("poisson")
+
+    elif model_type == "all":
+        run_script("03_train_demand_model.py")
+        run_plot("regression")
+
+        run_script("03_train_demand_model_poisson.py")
+        run_plot("poisson")
+
+        run_script("03_train_demand_model_tweedie.py")
+        run_plot("tweedie")
 
     print("=" * 80)
     print("全部完成！")

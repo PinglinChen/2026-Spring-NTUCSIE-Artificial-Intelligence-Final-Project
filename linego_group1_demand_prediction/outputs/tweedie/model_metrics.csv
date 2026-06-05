@@ -1,0 +1,3 @@
+﻿model,objective,MAE,RMSE
+Naive lag_1 baseline,naive,298.6571826086957,912.5087072080106
+LightGBM Tweedie,tweedie,214.10986947206524,651.0652743914395
