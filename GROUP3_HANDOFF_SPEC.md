@@ -8,7 +8,11 @@
 
 - 環境主檔：`gymnasium_env_day1_4.py`
 - 模擬 benchmark：`run_simulation_demo.py`
+- DRL 訓練腳本：`run_dqn.py`
+- DRL 與 baseline 比較：`compare_dqn_vs_heuristics.py`
+- DRL 說明：`README_DRL.md`
 - 前端 demo：`demo_frontend_streamlit.py`
+- 整合版前端：`streamlit.py`, `streamlit_all.py`
 - 組一需求預測模組（可 import）：`linego_group1_demand_prediction/demand_predictor.py`
 - 組一真實資料建模腳本：
   - `linego_group1_demand_prediction/06_build_real_data_dataset.py`
@@ -39,7 +43,7 @@ next_obs, reward, terminated, truncated, info = env.step(action)
 done = terminated or truncated
 ```
 
-- `obs`：numpy array（11 維）
+- `obs`：numpy array（15 維）
 - `reward`：float
 - `terminated`：目前固定 `False`
 - `truncated`：`current_step >= max_steps` 時為 `True`
@@ -63,7 +67,7 @@ done = terminated or truncated
 
 ## 2.1 維度與順序（固定）
 
-`obs.shape == (11,)`
+`obs.shape == (15,)`
 
 1. `idle_ratio`
 2. `to_pickup_ratio`
@@ -76,6 +80,10 @@ done = terminated or truncated
 9. `avg_fatigue`
 10. `avg_accept_rate`
 11. `dhat_norm`
+12. `min_dist_to_request`
+13. `request_density`
+14. `idle_density`
+15. `distance_variance`
 
 ## 2.2 每維意義
 
@@ -90,6 +98,10 @@ done = terminated or truncated
 9. `avg_fatigue`：整體疲勞
 10. `avg_accept_rate`：整體接單傾向
 11. `dhat_norm`：組一預測需求 D_hat 正規化值
+12. `min_dist_to_request`：最近 idle 司機到最前面 pending 訂單的距離
+13. `request_density`：pending 訂單所在網格的近期需求密度
+14. `idle_density`：近期需求熱點分布密度
+15. `distance_variance`：idle 司機到 pending 訂單距離的分散程度
 
 ## 2.3 D_hat 說明
 
@@ -103,10 +115,10 @@ done = terminated or truncated
 
 ## 3.1 Action space
 
-`Discrete(n_drivers + 1)`
+`Discrete(top_k_candidates + 1)`，目前 `top_k_candidates = 10`
 
-- `0`：此 step 不派單
-- `1..n_drivers`：將「佇列最前面 pending 訂單」指派給 `driver_id = action - 1`
+- `0`：此 step 不派單，或由環境在 Top-K 候選中隨機探索
+- `1..top_k_candidates`：將「佇列最前面 pending 訂單」指派給 Top-K 候選司機中的第 `action - 1` 位
 
 ## 3.2 非法/失敗 action 行為
 
@@ -114,7 +126,7 @@ done = terminated or truncated
 
 - action 不在合法範圍
 - 沒有 pending 訂單
-- 指定司機不是 IDLE
+- Top-K 候選中沒有可用 IDLE 司機
 - 司機拒單（由 accept_rate + fatigue 決定）
 
 環境仍會前進 step 並回傳 observation/reward/info。
@@ -146,7 +158,7 @@ for _ in range(720):
 組三開始正式訓練前，請凍結以下契約：
 
 1. `reset()/step()` 回傳簽名不變
-2. observation 維度與順序不變（11 維）
-3. action 定義不變（Discrete n_drivers+1）
+2. observation 維度與順序不變（15 維）
+3. action 定義不變（Discrete top_k_candidates+1）
 
 若需要改規格（例如改成 grid-level action），請先另開 `v2` 類別，不要直接破壞現行 `v1`。

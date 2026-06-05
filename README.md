@@ -29,8 +29,12 @@
 - `gymnasium_env_day1_4.py`：核心模擬器 + 資料轉接層 + baseline policy
 - `run_simulation_demo.py`：多回合策略比較腳本
 - `demo_frontend_streamlit.py`：簡易 Demo 前端
+- `run_dqn.py`：組三 DQN 訓練腳本
+- `compare_dqn_vs_heuristics.py`：DQN 與 baseline 策略比較
+- `streamlit.py` / `streamlit_all.py`：整合版戰情室前端
 - `simulator_report.md`：模擬器實作報告
-- `FRONTEND_AND_INTEGRATION_GUIDE.md`：前端操作與跨組協作指南
+- `FINAL_PROJECT_REPORT.md`：期末書面報告草稿
+- `POSTER_WORKSHOP_GUIDE.md`：A0 海報與 Workshop 呈現建議
 
 ## 環境需求
 
@@ -75,14 +79,14 @@ streamlit run demo_frontend_streamlit.py
 
 ### Action Space
 
-`Discrete(n_drivers + 1)`
+`Discrete(top_k_candidates + 1)`
 
-- `0`：本 step 不派單
-- `1..n_drivers`：將最前面的 pending 訂單指派給指定司機
+- `0`：本 step 不派單，或由環境在 Top-K 候選中隨機探索
+- `1..top_k_candidates`：將最前面的 pending 訂單指派給 Top-K 候選司機中的第 `action - 1` 位
 
 ### Observation Space
 
-目前為 10 維正規化向量：
+目前為 15 維正規化向量：
 
 1. idle 比例
 2. to-pickup 比例
@@ -94,6 +98,11 @@ streamlit run demo_frontend_streamlit.py
 8. 司機收入基尼係數
 9. 平均疲勞值
 10. 平均接單率（7d）
+11. D_hat 平均需求預測
+12. 最近 idle 司機到 pending 訂單距離
+13. pending request 所在網格需求密度
+14. 近期需求熱點密度
+15. idle 司機到 pending 訂單距離變異
 
 ### Reward（目前 baseline）
 
@@ -117,12 +126,13 @@ streamlit run demo_frontend_streamlit.py
 - income gini
 - utilization
 - revenue
+- total reward
 
 可清楚呈現：
 
 - 模擬器是否有效
 - 效率與公平性權衡
-- 後續 DRL 接入價值
+- DRL 相對 baseline 的改善或取捨
 
 ## 備註
 
