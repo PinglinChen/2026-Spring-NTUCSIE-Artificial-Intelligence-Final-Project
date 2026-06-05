@@ -252,6 +252,10 @@ class TaxiDispatchEnv(gym.Env):
         speed: float = 0.8,
         seed: Optional[int] = None,
         data_adapter: Optional[TripDriverLogAdapter] = None,
+        demand_predictor: Any | None = None,
+        demand_predictor_state: Optional[pd.DataFrame] = None,
+        demand_predictor_time_col: str = "time_slot",
+        demand_predictor_grid_col: str = "start_grid_id",
         grid_bins: int = 16,
     ):
         super().__init__()
@@ -264,6 +268,10 @@ class TaxiDispatchEnv(gym.Env):
         self.max_wait_steps = max_wait_steps
         self.speed = speed
         self.data_adapter = data_adapter
+        self.demand_predictor = demand_predictor
+        self.demand_predictor_state = demand_predictor_state
+        self.demand_predictor_time_col = demand_predictor_time_col
+        self.demand_predictor_grid_col = demand_predictor_grid_col
 
         self.current_step = 0
         self.next_request_id = 1
@@ -280,12 +288,86 @@ class TaxiDispatchEnv(gym.Env):
         self.sum_wait_steps_completed = 0
         self.demand_hat_grid = np.zeros((self.grid_bins, self.grid_bins), dtype=np.float32)
 
-        self.action_space = spaces.Discrete(self.n_drivers + 1)
-        self.observation_space = spaces.Box(low=0.0, high=1.0, shape=(10,), dtype=np.float32)
+        self.demand_predictor_time_slots: Optional[np.ndarray] = None
+        self.demand_predictor_current_time_idx = 0
+        self.predicted_demand_mean: float = 0.0
+        self.demand_predictor_baseline: float = 1.0
+
+        self.trip_logs: List[Dict[str, Any]] = []
+
+        self.top_k_candidates = 10  # Number of closest drivers to consider
+        self.action_space = spaces.Discrete(self.top_k_candidates + 1)  # 0=no action, 1..K=candidate drivers
+        self.observation_space = spaces.Box(low=0.0, high=1.0, shape=(15,), dtype=np.float32)  # 11 + 4 new features
+        self._top_k_driver_ids: List[int] = []  # Cache for top-K driver IDs
 
         if self.data_adapter is not None:
             self.data_adapter.load()
             self.demand_lambda = self.data_adapter.demand_lambda()
+
+        if self.demand_predictor_state is not None:
+            self._init_demand_predictor_state()
+
+    def _init_demand_predictor_state(self) -> None:
+        if self.demand_predictor_state is None:
+            return
+        if self.demand_predictor_time_col not in self.demand_predictor_state.columns:
+            return
+
+        self.demand_predictor_state = self.demand_predictor_state.copy()
+        self.demand_predictor_state[self.demand_predictor_time_col] = pd.to_datetime(
+            self.demand_predictor_state[self.demand_predictor_time_col], errors="coerce"
+        )
+        self.demand_predictor_state = self.demand_predictor_state.dropna(subset=[self.demand_predictor_time_col])
+
+        unique_times = self.demand_predictor_state[self.demand_predictor_time_col].sort_values().unique()
+        if len(unique_times) > 0:
+            self.demand_predictor_time_slots = np.array(unique_times, dtype="datetime64[ns]")
+            self.demand_predictor_current_time_idx = 0
+            if "target" in self.demand_predictor_state.columns:
+                self.demand_predictor_baseline = float(max(1.0, self.demand_predictor_state["target"].mean()))
+            self.predicted_demand_mean = self._compute_predicted_demand_mean()
+
+    def _advance_demand_predictor_time(self) -> None:
+        if self.demand_predictor_time_slots is None:
+            return
+        self.demand_predictor_current_time_idx = min(
+            len(self.demand_predictor_time_slots) - 1,
+            self.demand_predictor_current_time_idx + 1,
+        )
+
+    def _compute_predicted_demand_mean(self) -> float:
+        if self.demand_predictor is None or self.demand_predictor_state is None or self.demand_predictor_time_slots is None:
+            return 0.0
+
+        time_slot = self.demand_predictor_time_slots[min(self.demand_predictor_current_time_idx, len(self.demand_predictor_time_slots) - 1)]
+        state_slice = self.demand_predictor_state[self.demand_predictor_state[self.demand_predictor_time_col] == time_slot]
+        if state_slice.empty:
+            return 0.0
+
+        if hasattr(self.demand_predictor, "predict_next_demand"):
+            try:
+                pred_df = self.demand_predictor.predict_next_demand(state_slice)
+                if "predicted_demand_t_plus_1" in pred_df.columns:
+                    return float(np.mean(pred_df["predicted_demand_t_plus_1"]))
+            except Exception:
+                pass
+
+        if hasattr(self.demand_predictor, "predict_dict"):
+            try:
+                pred_map = self.demand_predictor.predict_dict(state_slice, grid_col=self.demand_predictor_grid_col)
+                if pred_map:
+                    return float(np.mean(list(pred_map.values())))
+            except Exception:
+                pass
+
+        return 0.0
+
+    def _effective_demand_lambda(self) -> float:
+        if self.demand_predictor is None or self.predicted_demand_mean <= 0.0:
+            return self.demand_lambda
+
+        scale = float(np.clip(self.predicted_demand_mean / max(1.0, self.demand_predictor_baseline), 0.5, 2.5))
+        return float(self.demand_lambda * scale)
 
     def reset(self, *, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None):
         super().reset(seed=seed)
@@ -302,8 +384,17 @@ class TaxiDispatchEnv(gym.Env):
         self.total_revenue = 0.0
         self.sum_wait_steps_completed = 0
         self.demand_hat_grid = np.zeros((self.grid_bins, self.grid_bins), dtype=np.float32)
+        self.trip_logs = []
 
+        # track last-step totals for computing per-step deltas (stable learning signals)
+        self._last_total_completed = 0
+        self._last_total_cancelled = 0
+        self._last_total_revenue = 0.0
         self.drivers = self._init_drivers()
+
+        self.demand_predictor_current_time_idx = 0
+        self.predicted_demand_mean = self._compute_predicted_demand_mean()
+        self._top_k_driver_ids = self._compute_top_k_candidates()
 
         observation = self._build_observation()
         info = self._build_info()
@@ -355,18 +446,32 @@ class TaxiDispatchEnv(gym.Env):
 
         assignment_ok = self._apply_dispatch_action(int(action))
 
+        # compute per-step deltas for completed and revenue
+        completed_delta = int(self.total_completed - getattr(self, "_last_total_completed", 0))
+        revenue_delta = float(self.total_revenue - getattr(self, "_last_total_revenue", 0.0))
+
         reward = self._calculate_reward(
             assignment_ok=assignment_ok,
             transition_penalty=transition_penalty,
             n_new_requests=generated,
             n_cancelled=cancelled,
+            n_completed=completed_delta,
+            revenue_delta=revenue_delta,
         )
+
+        self._advance_demand_predictor_time()
+        self.predicted_demand_mean = self._compute_predicted_demand_mean()
+        self._top_k_driver_ids = self._compute_top_k_candidates()
 
         observation = self._build_observation()
         terminated = False
         truncated = self.current_step >= self.max_steps
         info = self._build_info()
         info.update({"new_requests": generated, "cancelled_this_step": cancelled, "assignment_ok": assignment_ok, "action": int(action)})
+        # update last-step totals
+        self._last_total_completed = int(self.total_completed)
+        self._last_total_cancelled = int(self.total_cancelled)
+        self._last_total_revenue = float(self.total_revenue)
         return observation, reward, terminated, truncated, info
 
     def _build_info(self) -> Dict[str, Any]:
@@ -383,6 +488,7 @@ class TaxiDispatchEnv(gym.Env):
             "total_revenue": self.total_revenue,
             "income_gini": gini_coefficient(incomes),
             "driver_utilization": self._utilization_ratio(),
+            "predicted_demand_mean": self.predicted_demand_mean,
             "request_status": status_counts,
         }
 
@@ -465,6 +571,7 @@ class TaxiDispatchEnv(gym.Env):
         return self.sum_wait_steps_completed / float(self.total_completed)
 
     def _build_observation(self) -> np.ndarray:
+        #self._top_k_driver_ids = self._compute_top_k_candidates()
         counts = {status: 0 for status in DriverStatus}
         incomes, fatigue, accept = [], [], []
         for d in self.drivers:
@@ -485,6 +592,27 @@ class TaxiDispatchEnv(gym.Env):
         avg_fatigue = float(np.mean(fatigue)) if fatigue else 0.0
         avg_accept_rate = float(np.mean(accept)) if accept else 0.0
 
+        # New features: request-driver distance and spatial info
+        min_dist_to_request = 1.0  # Normalized distance to nearest request for idle drivers
+        request_density = 0.0
+        idle_density = 0.0
+        distance_variance = 0.0
+
+        if self.pending_queue:
+            req_id = self.pending_queue[0]
+            req = self.requests[req_id]
+            idle_drivers = [d for d in self.drivers if d.status == DriverStatus.IDLE]
+            if idle_drivers:
+                dists = [self._distance(d.x, d.y, req.origin_x, req.origin_y) for d in idle_drivers]
+                min_dist = min(dists)
+                min_dist_to_request = float(np.clip(min_dist / self.map_size, 0.0, 1.0))
+                distance_variance = float(np.clip(np.std(dists) / self.map_size, 0.0, 1.0))
+            req_grid = self._bin_index(req.origin_x, req.origin_y)
+            request_density = float(self.demand_hat_grid[req_grid]) / max(1.0, np.max(self.demand_hat_grid))
+
+        idle_grid_cells = np.sum(self.demand_hat_grid > 0)
+        idle_density = float(idle_grid_cells / (self.grid_bins * self.grid_bins))
+
         return np.array([
             idle_ratio,
             to_pickup_ratio,
@@ -496,10 +624,16 @@ class TaxiDispatchEnv(gym.Env):
             gini,
             min(1.0, avg_fatigue),
             min(1.0, avg_accept_rate),
+            min(1.0, self.predicted_demand_mean / 20.0),
+            min_dist_to_request,
+            request_density,
+            idle_density,
+            distance_variance,
         ], dtype=np.float32)
 
     def _generate_requests(self) -> int:
-        n_new = int(self._rng.poisson(self.demand_lambda))
+        effective_lambda = self._effective_demand_lambda()
+        n_new = int(self._rng.poisson(effective_lambda))
         new_origins: List[Tuple[float, float]] = []
         for _ in range(n_new):
             if len(self.pending_queue) >= self.max_pending:
@@ -577,12 +711,36 @@ class TaxiDispatchEnv(gym.Env):
         self.pending_queue = still_pending
         return cancelled_now
 
+    def _compute_top_k_candidates(self) -> List[int]:
+        """Find top-K closest idle drivers to the first pending request."""
+        if not self.pending_queue:
+            return []
+        req_id = self.pending_queue[0]
+        req = self.requests[req_id]
+        idle_drivers = [(d.driver_id, self._distance(d.x, d.y, req.origin_x, req.origin_y)) 
+                        for d in self.drivers if d.status == DriverStatus.IDLE]
+        idle_drivers.sort(key=lambda x: x[1])
+        return [driver_id for driver_id, _ in idle_drivers[:self.top_k_candidates]]
+
     def _apply_dispatch_action(self, action: int) -> bool:
         if action == 0 or not self.pending_queue:
             return False
-        driver_id = action - 1
-        if not (0 <= driver_id < self.n_drivers):
+        #self._top_k_driver_ids = self._compute_top_k_candidates()
+        if not self._top_k_driver_ids: 
             return False
+        
+        if action == 10:
+            random_idx = int(self._rng.integers(0, len(self._top_k_driver_ids)))
+            driver_id = self._top_k_driver_ids[random_idx]
+        else:
+            idx = action - 1
+            if idx >= len(self._top_k_driver_ids):
+                return False
+            driver_id = self._top_k_driver_ids[idx]
+
+        #if action - 1 >= len(self._top_k_driver_ids):
+        #    return False
+        #driver_id = self._top_k_driver_ids[action - 1]
 
         driver = self.drivers[driver_id]
         if driver.status != DriverStatus.IDLE:
@@ -593,7 +751,6 @@ class TaxiDispatchEnv(gym.Env):
 
         accept_prob = float(np.clip(0.25 + 0.7 * driver.accept_rate_7d - 0.15 * driver.fatigue, 0.05, 0.99))
         if float(self._rng.uniform()) > accept_prob:
-            # Reject and return request to queue tail.
             self.pending_queue.append(req_id)
             return False
 
@@ -638,8 +795,14 @@ class TaxiDispatchEnv(gym.Env):
         req = self.requests[driver.active_request_id]
         req.status = RequestStatus.COMPLETED
 
+        #driver.x = req.dest_x
+        #driver.y = req.dest_y
+        origin_lat, origin_lng = self._xy_to_geo(req.origin_x, req.origin_y)
+        pickup_lat, pickup_lng = self._xy_to_geo(driver.x, driver.y) 
+
         driver.x = req.dest_x
         driver.y = req.dest_y
+        dest_lat, dest_lng = self._xy_to_geo(driver.x, driver.y)
 
         fare = (70.0 + 0.12 * req.expected_distance + 0.35 * req.expected_eta) * req.surge_multiplier
         driver.income += fare
@@ -649,19 +812,85 @@ class TaxiDispatchEnv(gym.Env):
         self.total_completed += 1
         self.sum_wait_steps_completed += req.waiting_steps
 
+        #origin_lat, origin_lng = self._xy_to_geo(req.origin_x, req.origin_y)
+        #dest_lat, dest_lng = self._xy_to_geo(req.dest_x, req.dest_y)
+        #pickup_lat, pickup_lng = self._xy_to_geo(driver.x, driver.y)
+
+        self.trip_logs.append({
+            "trip_id": req.request_id,
+            "driver_id": driver.driver_id,
+            "step_completed": self.current_step,
+            "origin_lat": origin_lat,
+            "origin_lng": origin_lng,
+            "dest_lat": dest_lat,
+            "dest_lng": dest_lng,
+            "pickup_lat": pickup_lat,
+            "pickup_lng": pickup_lng,
+            "distance": req.expected_distance,
+            "eta": req.expected_eta,
+            "surge_multiplier": req.surge_multiplier,
+            "fare": fare,
+            "waiting_steps": req.waiting_steps,
+        })
+
         driver.active_request_id = None
         driver.eta_to_pickup = 0
         driver.eta_to_dropoff = 0
         self.state_machine.transit(driver, DriverStatus.IDLE)
 
-    def _calculate_reward(self, assignment_ok: bool, transition_penalty: float, n_new_requests: int, n_cancelled: int) -> float:
-        completed_bonus = 1.0 * (self.total_completed / max(1, self.current_step))
-        wait_penalty = -0.05 * len(self.pending_queue)
-        cancellation_penalty = -0.8 * n_cancelled
-        fairness_penalty = -0.3 * gini_coefficient([d.income for d in self.drivers])
-        assignment_bonus = 0.2 if assignment_ok else -0.05
-        demand_pressure_penalty = -0.01 * n_new_requests
-        return float(completed_bonus + wait_penalty + cancellation_penalty + fairness_penalty + assignment_bonus + demand_pressure_penalty + transition_penalty)
+    def _calculate_reward(
+        self,
+        assignment_ok: bool,
+        transition_penalty: float,
+        n_new_requests: int,
+        n_cancelled: int,
+        n_completed: int = 0,
+        revenue_delta: float = 0.0,
+    ) -> float:
+        """
+        Redesigned per-step reward focusing on: +completed + revenue - cancellation - pending - gini fairness
+        Now includes real-time gini coefficient for income equity.
+        """
+        completed_reward = 5.0 * float(n_completed)
+        revenue_reward = 1.0 * float(revenue_delta)
+        cancellation_penalty = -5.0 * float(n_cancelled)
+        pending_penalty = -0.01 * float(len(self.pending_queue))
+        
+        # Real-time gini coefficient calculation for fairness
+        incomes = [d.income for d in self.drivers]
+        current_gini = gini_coefficient(incomes)
+        gini_penalty = -1.0 * float(current_gini)  # Light fairness penalty (only -0.05 per step)
+        
+        # Pickup distance penalty: estimate from pending requests
+        pickup_penalty = 0.0
+        if self.pending_queue:
+            req_id = self.pending_queue[0]
+            req = self.requests[req_id]
+            idle_drivers = [d for d in self.drivers if d.status == DriverStatus.IDLE]
+            if idle_drivers:
+                dists = [self._distance(d.x, d.y, req.origin_x, req.origin_y) for d in idle_drivers]
+                min_dist = min(dists) if dists else 0.0
+                pickup_penalty = -0.002 * float(min_dist)
+        
+        assignment_bonus = 0.15 if assignment_ok else -0.05
+
+        if not assignment_ok and len(self.pending_queue) > 0:
+            inaction_penalty = -0.5 
+        else:
+            inaction_penalty = 0.0
+
+        r = (
+            completed_reward
+            + revenue_reward
+            + cancellation_penalty
+            + pending_penalty
+            + gini_penalty
+            #+ pickup_penalty
+            + assignment_bonus
+            + transition_penalty
+            + inaction_penalty
+        )
+        return float(r)
 
     @staticmethod
     def _distance(x1: float, y1: float, x2: float, y2: float) -> float:
@@ -679,12 +908,17 @@ def select_action(env: TaxiDispatchEnv, policy: str = "nearest") -> int:
         return 0
 
     req = env.requests[env.pending_queue[0]]
-    idle_drivers = [d for d in env.drivers if d.status == DriverStatus.IDLE]
-    if not idle_drivers:
+    #top_k_drivers = env._compute_top_k_candidates()
+    top_k_drivers = env._top_k_driver_ids
+    if not top_k_drivers:
         return 0
 
+    top_k_driver_objs = [env.drivers[d_id] for d_id in top_k_drivers]
+
     if policy == "random":
-        return idle_drivers[int(env._rng.integers(0, len(idle_drivers)))].driver_id + 1
+        selected = top_k_driver_objs[int(env._rng.integers(0, len(top_k_driver_objs)))]
+        selected_idx = top_k_drivers.index(selected.driver_id)
+        return selected_idx + 1
 
     if policy == "fair":
         incomes = np.array([d.income for d in env.drivers], dtype=np.float64)
@@ -693,7 +927,7 @@ def select_action(env: TaxiDispatchEnv, policy: str = "nearest") -> int:
 
         best = None
         best_score = float("inf")
-        for d in idle_drivers:
+        for d in top_k_driver_objs:
             dist = env._distance(d.x, d.y, req.origin_x, req.origin_y)
             income_z = (d.income - mean_income) / std_income
             accept_bonus = -0.5 * d.accept_rate_7d
@@ -701,10 +935,12 @@ def select_action(env: TaxiDispatchEnv, policy: str = "nearest") -> int:
             if score < best_score:
                 best_score = score
                 best = d
-        return best.driver_id + 1
+        selected_idx = top_k_drivers.index(best.driver_id)
+        return selected_idx + 1
 
-    best = min(idle_drivers, key=lambda d: env._distance(d.x, d.y, req.origin_x, req.origin_y))
-    return best.driver_id + 1
+    best = min(top_k_driver_objs, key=lambda d: env._distance(d.x, d.y, req.origin_x, req.origin_y))
+    selected_idx = top_k_drivers.index(best.driver_id)
+    return selected_idx + 1
 
 
 def run_episode(env: TaxiDispatchEnv, policy: str = "nearest", seed: Optional[int] = None) -> Dict[str, float]:
@@ -733,3 +969,4 @@ if __name__ == "__main__":
     env = TaxiDispatchEnv(n_drivers=80, max_steps=720, seed=42)
     for p in ["nearest", "fair", "random"]:
         print("policy=%s metrics=%s" % (p, run_episode(env, policy=p, seed=42)))
+        
