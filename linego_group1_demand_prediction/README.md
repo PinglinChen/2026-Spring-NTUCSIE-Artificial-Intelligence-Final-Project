@@ -1,71 +1,71 @@
-# LINEGO 組別一：時空需求預測 Pipeline
+# LINEGO Group 1: Spatiotemporal Demand Prediction Pipeline
 
-這份程式碼是給「組別一：時空預測與數據工程」使用。
+This codebase is for "Group 1: Spatiotemporal Prediction & Data Engineering".
 
-目前 pipeline 已改為使用 LINEGO 真實 `.parquet` 資料，將 trip-level 訂單資料轉換成 grid-time-level demand dataset，並用 LightGBM 預測下一個時間區間的叫車需求量。
+The pipeline now uses real LINEGO `.parquet` data, converting trip-level order data into a grid-time-level demand dataset and using LightGBM to predict ride demand for the next time interval.
 
 ---
 
-## 目標
+## Objective
 
-本模組的目標是預測：
+This module aims to predict:
 
-> 每個 `start_grid_id` 在下一個 30 分鐘的叫車需求量。
+> Ride demand for each `start_grid_id` in the next 30 minutes.
 
-也就是：
+That is:
 
 ```text
 D_hat_{grid, t+1}
 ```
 
-其中：
+Where:
 
-- `grid`：上車地點所在的網格區域，也就是 `start_grid_id`
-- `t`：目前 30 分鐘 time slot
-- `t+1`：下一個 30 分鐘 time slot
+- `grid`: the grid area of the pickup location, i.e. `start_grid_id`
+- `t`: the current 30-minute time slot
+- `t+1`: the next 30-minute time slot
 
-這個預測結果之後會提供給組別二的 Gymnasium 模擬器，作為 DRL state 裡面的未來需求訊號。
+This prediction result is then provided to Group 2's Gymnasium simulator as the future demand signal in the DRL state.
 
 ---
 
-## 目前設定
+## Current Configuration
 
-目前正式版本使用：
+The official version uses:
 
 ```text
 TOP_N_GRIDS = 50
 TIME_FREQ = "30min"
 ```
 
-也就是：
+That is:
 
-1. 只保留訂單數前 50 名的熱門 `start_grid_id`
-2. 以 30 分鐘作為一個 time slot
-3. 預測每個 grid 在下一個 30 分鐘的需求量
+1. Keep only the top 50 `start_grid_id`s by order count
+2. Use 30 minutes as one time slot
+3. Predict the demand for each grid in the next 30 minutes
 
-選擇 Top 50 grids 的原因是：原始資料中大部分需求集中在少數熱門區域，保留前 50 個 grid 可以涵蓋絕大部分訂單，同時降低 grid-time dataset 的稀疏性。
+The reason for selecting Top 50 grids: in the raw data, most demand is concentrated in a few popular areas. Keeping the top 50 grids covers the vast majority of orders while reducing sparsity in the grid-time dataset.
 
-選擇 30 分鐘的原因是：單一 grid 在 15 分鐘粒度下需求較稀疏，常出現 0 或 1 筆訂單；改成 30 分鐘可以在即時性與預測穩定性之間取得平衡。
+The reason for choosing 30 minutes: at 15-minute granularity, demand for a single grid is sparse with frequent 0 or 1 orders. Using 30 minutes strikes a balance between real-time responsiveness and prediction stability.
 
 ---
 
-## 檔案說明
+## File Descriptions
 
-| 檔案 | 用途 |
+| File | Purpose |
 |---|---|
-| `01_generate_synthetic_linego_data.py` | 生成假資料，目前作為備用測試用，不是正式流程 |
-| `02_build_grid_demand_dataset.py` | 讀取真實 parquet，將 trip-level data 聚合成 grid-time-level demand dataset |
-| `03_train_demand_model.py` | 用 LightGBM 訓練下一個 30 分鐘需求預測模型 |
-| `04_demand_predictor.py` | 給組別二 simulator 呼叫的預測 function |
-| `05_plot_results.py` | 產生預測結果圖、aggregate demand 圖與 feature importance 圖 |
-| `run_all.py` | 一次跑完整真實資料 pipeline |
-| `requirements.txt` | 需要安裝的套件 |
+| `01_generate_synthetic_linego_data.py` | Generates synthetic data; currently used as backup testing only, not part of the official pipeline |
+| `02_build_grid_demand_dataset.py` | Reads real parquet, aggregates trip-level data into grid-time-level demand dataset |
+| `03_train_demand_model.py` | Trains a LightGBM model for next-30-minute demand prediction |
+| `04_demand_predictor.py` | Prediction function for Group 2's simulator to call |
+| `05_plot_results.py` | Generates prediction result plots, aggregate demand plots, and feature importance plots |
+| `run_all.py` | Runs the full real-data pipeline in one go |
+| `requirements.txt` | Required packages |
 
 ---
 
-## 資料放置方式
+## Data Placement
 
-真實資料請放在：
+Place real data in:
 
 ```text
 linego_group1_demand_prediction/
@@ -75,17 +75,17 @@ linego_group1_demand_prediction/
     └── ...
 ```
 
-`02_build_grid_demand_dataset.py` 會自動讀取 `data/` 資料夾底下所有 `.parquet` 檔案並合併。
+`02_build_grid_demand_dataset.py` will automatically read and merge all `.parquet` files in the `data/` directory.
 
 ---
 
-## 安裝套件
+## Install Packages
 
 ```bash
 pip install -r requirements.txt
 ```
 
-如果讀取 parquet 時出錯，請確認有安裝：
+If parquet reading fails, make sure the following is installed:
 
 ```bash
 pip install pyarrow
@@ -93,15 +93,15 @@ pip install pyarrow
 
 ---
 
-## 一次跑完整流程
+## Run the Full Pipeline
 
-目前已使用真實 parquet，因此正式流程不需要再跑 synthetic data。
+The official pipeline now uses real parquet, so running synthetic data is no longer needed.
 
 ```bash
 python run_all.py
 ```
 
-或手動依序執行：
+Or run manually in order:
 
 ```bash
 python 02_build_grid_demand_dataset.py
@@ -111,26 +111,26 @@ python 05_plot_results.py
 
 ---
 
-## 成功後會產生的檔案
+## Output Files After Success
 
-| 輸出檔案 | 說明 |
+| Output File | Description |
 |---|---|
-| `grid_demand_dataset.csv` | 模型訓練用的 grid-time-level demand dataset |
-| `grid_code_mapping.csv` | `start_grid_id` 與 `grid_code` 的對照 |
-| `linego_demand_lgbm.pkl` | 訓練好的 LightGBM 模型 |
-| `feature_cols.pkl` | 模型使用的特徵欄位 |
-| `prediction_result.csv` | 測試集預測結果 |
-| `feature_importance.csv` | LightGBM 特徵重要性 |
-| `model_metrics.csv` | Naive baseline 與 LightGBM 的 MAE / RMSE 比較 |
-| `prediction_sample_plot.png` | 單一熱門 grid 的實際需求 vs 預測需求圖 |
-| `aggregate_prediction_plot.png` | Top grids 總需求的實際值 vs 預測值圖 |
-| `feature_importance_plot.png` | 特徵重要性圖 |
+| `grid_demand_dataset.csv` | Grid-time-level demand dataset for model training |
+| `grid_code_mapping.csv` | Mapping between `start_grid_id` and `grid_code` |
+| `linego_demand_lgbm.pkl` | Trained LightGBM model |
+| `feature_cols.pkl` | Feature columns used by the model |
+| `prediction_result.csv` | Test set prediction results |
+| `feature_importance.csv` | LightGBM feature importance |
+| `model_metrics.csv` | MAE / RMSE comparison between Naive baseline and LightGBM |
+| `prediction_sample_plot.png` | Actual vs predicted demand for a single popular grid |
+| `aggregate_prediction_plot.png` | Actual vs predicted aggregate demand across top grids |
+| `feature_importance_plot.png` | Feature importance plot |
 
 ---
 
-## 真實資料欄位處理
+## Real Data Field Processing
 
-目前真實資料欄位包含：
+Current real data fields include:
 
 ```text
 trip_id
@@ -161,21 +161,21 @@ accept_notify_7
 datetime
 ```
 
-其中需要特別處理：
+Fields requiring special handling:
 
-| 真實欄位 | 處理方式 |
+| Real Field | Processing |
 |---|---|
-| `did_hash` | 重新命名為 `driver_id` |
-| `estimate_amount` | 可能是 `"120,131,140"` 這種字串，會解析成平均數值 |
-| `datetime` | 轉成 pandas datetime |
-| `start_grid_id` | 直接作為空間區域 ID，不額外使用 H3 |
-| `accept_notify_7` | 直接使用真實資料欄位 |
+| `did_hash` | Renamed to `driver_id` |
+| `estimate_amount` | May be a string like `"120,131,140"`; parsed into an average value |
+| `datetime` | Converted to pandas datetime |
+| `start_grid_id` | Used directly as the spatial region ID; no H3 encoding |
+| `accept_notify_7` | Used directly from real data |
 
 ---
 
-## 需求預測資料格式
+## Demand Prediction Data Format
 
-`grid_demand_dataset.csv` 會包含：
+`grid_demand_dataset.csv` contains:
 
 ```text
 start_grid_id
@@ -208,50 +208,50 @@ target
 grid_code
 ```
 
-其中：
+Where:
 
-| 欄位 | 意思 |
+| Field | Meaning |
 |---|---|
-| `start_grid_id` | 上車位置所在網格 |
-| `time_slot` | 30 分鐘時間區間 |
-| `demand` | 這個 grid 在這 30 分鐘內的叫車數 |
-| `lag_1` | 前 30 分鐘 demand |
-| `lag_2` | 前 1 小時 demand |
-| `lag_4` | 前 2 小時 demand |
-| `lag_8` | 前 4 小時 demand |
-| `lag_48` | 前一天同時段 demand |
-| `rolling_mean_4` | 過去 2 小時平均需求 |
-| `rolling_mean_8` | 過去 4 小時平均需求 |
-| `target` | 下一個 30 分鐘 demand，也就是模型要預測的答案 |
-| `grid_code` | 模型使用的 grid 數字編碼 |
+| `start_grid_id` | Grid of the pickup location |
+| `time_slot` | 30-minute time interval |
+| `demand` | Number of ride requests in this grid during this 30-minute interval |
+| `lag_1` | Demand from the previous 30 minutes |
+| `lag_2` | Demand from 1 hour ago |
+| `lag_4` | Demand from 2 hours ago |
+| `lag_8` | Demand from 4 hours ago |
+| `lag_48` | Demand from the same time slot yesterday |
+| `rolling_mean_4` | Average demand over the past 2 hours |
+| `rolling_mean_8` | Average demand over the past 4 hours |
+| `target` | Demand for the next 30 minutes; the model's prediction target |
+| `grid_code` | Numeric grid encoding used by the model |
 
 ---
 
-## 模型訓練方式
+## Model Training Approach
 
-`03_train_demand_model.py` 使用時間切分，而不是 random split。
+`03_train_demand_model.py` uses a time-based split, not a random split.
 
-也就是：
+That is:
 
 ```text
-前 80% 時間資料：train set
-後 20% 時間資料：test set
+First 80% of time data: train set
+Last 20% of time data: test set
 ```
 
-這樣可以避免時間序列資料洩漏。
+This avoids time-series data leakage.
 
-模型會比較兩種方法：
+The model compares two approaches:
 
-| 模型 | 說明 |
+| Model | Description |
 |---|---|
-| Naive baseline | 直接用 `lag_1` 當作下一期預測 |
-| LightGBM | 使用時間特徵、lag features、rolling features、供需狀態特徵進行預測 |
+| Naive baseline | Uses `lag_1` directly as the prediction for the next interval |
+| LightGBM | Uses time features, lag features, rolling features, and supply-demand state features for prediction |
 
 ---
 
-## 目前模型特徵
+## Current Model Features
 
-LightGBM 使用：
+LightGBM uses:
 
 ```python
 feature_cols = [
@@ -281,9 +281,9 @@ feature_cols = [
 
 ---
 
-## 給組別二的輸出
+## Output for Group 2
 
-組別二可以使用：
+Group 2 can use:
 
 ```python
 from demand_predictor import predict_next_demand
@@ -291,37 +291,37 @@ from demand_predictor import predict_next_demand
 result_df = predict_next_demand(state_df)
 ```
 
-輸出會多一欄：
+The output will have an additional column:
 
 ```text
 predicted_demand_t_plus_1
 ```
 
-目前這個欄位代表：
+This column currently represents:
 
-> 該 grid 在下一個 30 分鐘的預測需求量。
+> The predicted demand for that grid in the next 30 minutes.
 
-注意：正式使用時，建議將：
+Note: for official use, it is recommended to rename:
 
 ```text
 04_demand_predictor.py
 ```
 
-改名成：
+to:
 
 ```text
 demand_predictor.py
 ```
 
-因為 Python 檔名開頭是數字時，不方便 import。
+because Python filenames starting with a digit are inconvenient to import.
 
 ---
 
-## 給組別二的 state_df 需求
+## Group 2's `state_df` Requirements
 
-組別二 simulator 傳入的 `state_df` 必須包含模型訓練時的所有 feature 欄位。
+The `state_df` passed by Group 2's simulator must include all feature columns used during model training.
 
-可以透過以下 function 查詢：
+You can query them via:
 
 ```python
 from demand_predictor import get_required_features
@@ -329,33 +329,33 @@ from demand_predictor import get_required_features
 print(get_required_features())
 ```
 
-短期整合時，如果組別二還沒有完成 simulator state，也可以先使用：
+For short-term integration, if Group 2 has not yet completed the simulator state, you can temporarily use:
 
 ```text
 prediction_result.csv
 ```
 
-或：
+or:
 
 ```text
 grid_demand_dataset.csv
 ```
 
-作為模擬器測試資料。
+as simulator test data.
 
 ---
 
-## 圖表說明
+## Plot Descriptions
 
-`05_plot_results.py` 會產生三張圖：
+`05_plot_results.py` generates three plots:
 
-| 圖片 | 說明 |
+| Plot | Description |
 |---|---|
-| `prediction_sample_plot.png` | 單一熱門 grid 的 actual vs predicted demand |
-| `aggregate_prediction_plot.png` | Top 50 grids 的 aggregate actual vs predicted demand |
+| `prediction_sample_plot.png` | Actual vs predicted demand for a single popular grid |
+| `aggregate_prediction_plot.png` | Aggregate actual vs predicted demand across top 50 grids |
 | `feature_importance_plot.png` | LightGBM feature importance |
 
-簡報最推薦使用：
+For presentations, it is recommended to use:
 
 ```text
 aggregate_prediction_plot.png
@@ -363,26 +363,26 @@ feature_importance_plot.png
 model_metrics.csv
 ```
 
-原因是單一 grid 的需求在 30 分鐘粒度下仍可能較稀疏，而 aggregate demand 圖可以更清楚呈現整體預測趨勢。
+The reason is that demand for a single grid at 30-minute granularity may still be sparse, while the aggregate demand plot more clearly shows the overall prediction trend.
 
 ---
 
-## 注意事項
+## Notes
 
-1. 真實資料請放在 `data/` 資料夾。
-2. `data/` 和 `.parquet` 檔案不應該 push 到 GitHub。
-3. `start_grid_id` 直接使用真實資料提供的網格 ID，目前不額外使用 H3。
-4. `did_hash` 會在前處理中重新命名為 `driver_id`。
-5. `estimate_amount` 是字串，會被解析成數值。
-6. 訓練 / 測試切分使用時間切分，不使用 random split。
-7. 特徵只能使用目前或過去的資訊，不能使用未來資訊。
-8. 目前正式設定為 Top 50 grids + 30-minute interval。
+1. Place real data in the `data/` directory.
+2. `data/` and `.parquet` files should not be pushed to GitHub.
+3. `start_grid_id` uses the grid ID provided by the real data directly; no H3 encoding is applied.
+4. `did_hash` is renamed to `driver_id` during preprocessing.
+5. `estimate_amount` is a string and is parsed into a numeric value.
+6. Train/test split uses a time-based split, not a random split.
+7. Features may only use current or past information; future information must not be used.
+8. The current official configuration is Top 50 grids + 30-minute intervals.
 
 ---
 
-## 建議 `.gitignore`
+## Recommended `.gitignore`
 
-真實資料和模型輸出不建議上傳到 GitHub，請確認 `.gitignore` 包含：
+Real data and model outputs should not be uploaded to GitHub. Make sure `.gitignore` includes:
 
 ```gitignore
 # real data
