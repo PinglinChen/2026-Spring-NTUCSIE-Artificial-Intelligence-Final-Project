@@ -4,6 +4,8 @@ This is the final project from Professor Wen-Huang Cheng's 2026 NTUCSIE "Artific
 
 A data-driven DRL simulator (Gymnasium-style environment) targeting the LINEGO dispatch scenario.
 
+Won the **Top Prize** awarded by LINEGO (the project sponsor/company) for this final project. [Certificate](https://drive.google.com/file/d/1_6MKstTe0rEsPgnOyCxCaMiBGOrBEZpJ/view?usp=sharing)
+
 ## Project Contents
 
 - Complete Taxi dispatch simulation environment (`TaxiDispatchEnv`)
