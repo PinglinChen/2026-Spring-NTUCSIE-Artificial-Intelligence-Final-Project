@@ -6,6 +6,8 @@ A data-driven DRL simulator (Gymnasium-style environment) targeting the LINEGO d
 
 Won the **Top Prize** awarded by LINEGO (the project sponsor/company) for this final project. [Certificate](https://drive.google.com/file/d/1_6MKstTe0rEsPgnOyCxCaMiBGOrBEZpJ/view?usp=sharing)
 
+<img src="assets/demo.gif" alt="Demo" width="92%">
+
 ## Project Contents
 
 - Complete Taxi dispatch simulation environment (`TaxiDispatchEnv`)
